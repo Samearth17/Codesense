@@ -108,51 +108,23 @@ async function fetchScanWithRetry(request: ScanRequest): Promise<ScanResult> {
   );
 }
 
-const EXAMPLE_CODE = `def fibonacci(n: int) -> list[int]:
-    """Generate a Fibonacci sequence up to n terms.
-
-    Args:
-        n: The number of terms to generate.
-
-    Returns:
-        A list of Fibonacci numbers.
-    """
-    if n <= 0:
-        return []
-    if n == 1:
-        return [0]
-
-    sequence: list[int] = [0, 1]
-    for _ in range(2, n):
-        sequence.append(sequence[-1] + sequence[-2])
-    return sequence
-
-
-def is_prime(num: int) -> bool:
-    """Check whether a number is prime using trial division."""
-    if num < 2:
-        return False
-    for i in range(2, int(num**0.5) + 1):
-        if num % i == 0:
-            return False
-    return True`;
-
-const DEMO_EXAMPLES: Array<{ label: string; filename: string; code: string }> = [
-  {
-    label: "ChatGPT: fibonacci",
-    filename: "fibonacci.py",
-    code: `def fibonacci(n):
+const DEMO_EXAMPLES: Array<{ label: string; filename: string; code: string }> =
+  [
+    {
+      label: "ChatGPT: fibonacci",
+      filename: "fibonacci.py",
+      code: `def fibonacci(n):
     if n <= 1:
         return n
     a, b = 0, 1
     for _ in range(2, n + 1):
         a, b = b, a + b
     return b`,
-  },
-  {
-    label: "Human: LeetCode",
-    filename: "two_sum.py",
-    code: `def twoSum(nums: list[int], target: int) -> list[int]:
+    },
+    {
+      label: "Human: LeetCode",
+      filename: "two_sum.py",
+      code: `def twoSum(nums: list[int], target: int) -> list[int]:
     """Find indices of two values that sum to target.
 
     The loop preserves the familiar one-pass hash-map approach used in
@@ -165,11 +137,11 @@ const DEMO_EXAMPLES: Array<{ label: string; filename: string; code: string }> = 
             return [positions[complement], index]
         positions[value] = index
     return []`,
-  },
-  {
-    label: "AI with vulns",
-    filename: "auth.py",
-    code: `def authenticate_user(username, password):
+    },
+    {
+      label: "AI with vulns",
+      filename: "auth.py",
+      code: `def authenticate_user(username, password):
     """Authenticate a user against the database."""
     db_password = "admin123"
     query = "SELECT * FROM users WHERE username = '" + username + "'"
@@ -180,11 +152,11 @@ const DEMO_EXAMPLES: Array<{ label: string; filename: string; code: string }> = 
     except:
         pass
     return False`,
-  },
-  {
-    label: "Clean human",
-    filename: "merge.py",
-    code: `def merge_sorted(a, b):
+    },
+    {
+      label: "Clean human",
+      filename: "merge.py",
+      code: `def merge_sorted(a, b):
     res = []
     i = j = 0
     while i < len(a) and j < len(b):
@@ -195,8 +167,8 @@ const DEMO_EXAMPLES: Array<{ label: string; filename: string; code: string }> = 
             res.append(b[j])
             j += 1
     return res + a[i:] + b[j:]`,
-  },
-];
+    },
+  ];
 
 const SIGNAL_LABELS: Record<string, string> = {
   docstring_ratio: "High docstring coverage across functions",
@@ -415,7 +387,10 @@ export default function ScanPage() {
               />
             </div>
 
-            <div className="mt-3 flex flex-wrap gap-2" aria-label="Demo examples">
+            <div
+              className="mt-3 flex flex-wrap gap-2"
+              aria-label="Demo examples"
+            >
               {DEMO_EXAMPLES.map((example) => (
                 <button
                   key={example.label}
@@ -632,11 +607,17 @@ function ResultsPanel({ result }: { result: ScanResult }) {
   );
 }
 
-function VulnerabilitiesPanel({ findings }: { findings: VulnerabilityResult[] }) {
+function VulnerabilitiesPanel({
+  findings,
+}: {
+  findings: VulnerabilityResult[];
+}) {
   if (findings.length === 0) {
     return (
       <div className="rounded-lg border border-emerald-300/20 bg-emerald-300/5 p-4">
-        <p className="text-sm font-medium text-emerald-100">No vulnerabilities detected</p>
+        <p className="text-sm font-medium text-emerald-100">
+          No vulnerabilities detected
+        </p>
         <p className="mt-1 text-xs text-muted-foreground">
           The static scanner did not find any configured vulnerability patterns.
         </p>
@@ -647,7 +628,9 @@ function VulnerabilitiesPanel({ findings }: { findings: VulnerabilityResult[] })
   return (
     <section className="rounded-lg border border-line-subtle bg-white/[0.025] p-4">
       <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold text-foreground">Vulnerabilities</h2>
+        <h2 className="text-sm font-semibold text-foreground">
+          Vulnerabilities
+        </h2>
         <Badge variant="amber">{findings.length} found</Badge>
       </div>
       <div className="space-y-2">
@@ -658,12 +641,18 @@ function VulnerabilitiesPanel({ findings }: { findings: VulnerabilityResult[] })
           >
             <div className="flex items-center gap-2">
               <SeverityBadge severity={finding.severity} />
-              <span className="text-xs text-muted-foreground">Line {finding.line}</span>
+              <span className="text-xs text-muted-foreground">
+                Line {finding.line}
+              </span>
               <span className="text-sm font-medium text-foreground">
-                {finding.rule.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase())}
+                {finding.rule
+                  .replaceAll("_", " ")
+                  .replace(/\b\w/g, (letter) => letter.toUpperCase())}
               </span>
             </div>
-            <p className="mt-2 text-xs leading-5 text-muted-foreground">{finding.message}</p>
+            <p className="mt-2 text-xs leading-5 text-muted-foreground">
+              {finding.message}
+            </p>
           </div>
         ))}
       </div>
@@ -671,7 +660,11 @@ function VulnerabilitiesPanel({ findings }: { findings: VulnerabilityResult[] })
   );
 }
 
-function SeverityBadge({ severity }: { severity: VulnerabilityResult["severity"] }) {
+function SeverityBadge({
+  severity,
+}: {
+  severity: VulnerabilityResult["severity"];
+}) {
   const className = {
     high: "border-rose-300/30 bg-rose-300/10 text-rose-100",
     medium: "border-orange-300/30 bg-orange-300/10 text-orange-100",

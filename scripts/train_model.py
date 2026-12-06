@@ -1,143 +1,83 @@
+"""Train an explicit evaluation experiment without replacing the deployed model."""
+
+import argparse
 import json
 import sys
 from pathlib import Path
 
+import pandas as pd
+import xgboost as xgb
+from sklearn.metrics import classification_report, roc_auc_score
+from sklearn.model_selection import cross_val_score
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ml"))
 
-import matplotlib.pyplot as plt
-import pandas as pd
-import shap
-import xgboost as xgb
-from sklearn.metrics import (
-    ConfusionMatrixDisplay,
-    classification_report,
-    confusion_matrix,
-    roc_auc_score,
-    roc_curve,
-)
-from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
+from evaluation.splitting import prepare_dataset, split_dataset, validation_folds  # noqa: E402
 
-# ── Load data ──────────────────────────────────────────────────────
-df = pd.read_csv(ROOT / "datasets" / "features.csv")
-print(f"Dataset: {df.shape[0]} rows × {df.shape[1] - 1} features")
-print(f"Labels : {df['label'].value_counts().to_dict()}")
 
-FEATURES = [c for c in df.columns if c != "label"]
-X = df[FEATURES].values
-y = (df["label"] == "ai").astype(int).values  # 1=AI, 0=human
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--features", type=Path, default=ROOT / "datasets" / "features.csv")
+    parser.add_argument("--split", choices=["source", "sample"], default="source")
+    parser.add_argument("--output", type=Path, default=ROOT / "models" / "artifacts" / "evaluation")
+    args = parser.parse_args()
+    try:
+        frame, features = prepare_dataset(pd.read_csv(args.features))
+        train, test = split_dataset(frame, args.split)
+        train_frame = frame.iloc[train].reset_index(drop=True)
+        folds = validation_folds(train_frame, args.split)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.output.resolve() == (ROOT / "ml" / "models").resolve():
+        parser.error("Use an experiment output directory; deployed models require separate review.")
+    model = xgb.XGBClassifier(
+        n_estimators=300,
+        max_depth=6,
+        learning_rate=0.05,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        eval_metric="logloss",
+        random_state=42,
+        n_jobs=-1,
+    )
+    x_train = train_frame[features].to_numpy()
+    y_train = (train_frame["label"] == "ai").astype(int).to_numpy()
+    x_test = frame.iloc[test][features].to_numpy()
+    y_test = (frame.iloc[test]["label"] == "ai").astype(int).to_numpy()
+    scores = cross_val_score(
+        model, x_train, y_train, cv=folds, scoring="roc_auc", error_score="raise"
+    )
+    model.fit(x_train, y_train)
+    auc = roc_auc_score(y_test, model.predict_proba(x_test)[:, 1])
+    warning = (
+        "Sample-level baseline only; source and label may be confounded. "
+        "Not evidence of general authorship detection accuracy."
+    )
+    meta = {
+        "features": features,
+        "num_features": len(features),
+        "split_mode": args.split,
+        "cv_auc_mean": float(scores.mean()),
+        "cv_auc_std": float(scores.std()),
+        "test_auc": float(auc),
+        "train_size": len(train),
+        "test_size": len(test),
+        "seed": 42,
+        "cv_folds": len(folds),
+        "deduplicated_by": "sample_sha256",
+        "train_sources": sorted(set(frame.iloc[train]["source"])),
+        "test_sources": sorted(set(frame.iloc[test]["source"])),
+        "limitations": [warning]
+        if args.split == "sample"
+        else ["Results cover only these held-out sources; dataset labels need provenance review."],
+    }
+    args.output.mkdir(parents=True, exist_ok=True)
+    model.save_model(str(args.output / "codesense_xgb.json"))
+    (args.output / "model_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    print(classification_report(y_test, model.predict(x_test), target_names=["human", "ai"]))
+    print(json.dumps(meta, indent=2))
 
-# ── Train/test split ───────────────────────────────────────────────
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42, stratify=y
-)
-print(f"\nTrain: {len(X_train)} | Test: {len(X_test)}")
 
-# ── Model ──────────────────────────────────────────────────────────
-model = xgb.XGBClassifier(
-    n_estimators=300,
-    max_depth=6,
-    learning_rate=0.05,
-    subsample=0.8,
-    colsample_bytree=0.8,
-    use_label_encoder=False,
-    eval_metric="logloss",
-    random_state=42,
-    n_jobs=-1,
-)
-
-# ── Cross-validation ───────────────────────────────────────────────
-cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-cv_scores = cross_val_score(model, X_train, y_train, cv=cv, scoring="roc_auc")
-print(f"\n5-Fold CV AUC: {cv_scores.mean():.4f} ± {cv_scores.std():.4f}")
-
-# ── Final training ─────────────────────────────────────────────────
-model.fit(
-    X_train,
-    y_train,
-    eval_set=[(X_test, y_test)],
-    verbose=False,
-)
-
-# ── Evaluation ─────────────────────────────────────────────────────
-y_pred = model.predict(X_test)
-y_proba = model.predict_proba(X_test)[:, 1]
-auc = roc_auc_score(y_test, y_proba)
-
-print(f"\nTest AUC   : {auc:.4f}")
-print("\nClassification Report:")
-print(classification_report(y_test, y_pred, target_names=["human", "ai"]))
-
-# ── Plots ──────────────────────────────────────────────────────────
-PLOTS = ROOT / "ml" / "plots"
-PLOTS.mkdir(exist_ok=True)
-
-# 1. Confusion matrix
-fig, ax = plt.subplots(figsize=(5, 4))
-ConfusionMatrixDisplay(
-    confusion_matrix(y_test, y_pred), display_labels=["Human", "AI"]
-).plot(ax=ax, colorbar=False, cmap="Blues")
-ax.set_title("Confusion Matrix")
-plt.tight_layout()
-plt.savefig(PLOTS / "confusion_matrix.png", dpi=150)
-plt.close()
-print("Saved: confusion_matrix.png")
-
-# 2. ROC curve
-fpr, tpr, _ = roc_curve(y_test, y_proba)
-fig, ax = plt.subplots(figsize=(5, 4))
-ax.plot(fpr, tpr, lw=2, label=f"AUC = {auc:.3f}")
-ax.plot([0, 1], [0, 1], "--", color="gray")
-ax.set_xlabel("False Positive Rate")
-ax.set_ylabel("True Positive Rate")
-ax.set_title("ROC Curve")
-ax.legend()
-plt.tight_layout()
-plt.savefig(PLOTS / "roc_curve.png", dpi=150)
-plt.close()
-print("Saved: roc_curve.png")
-
-# 3. Feature importance
-importances = model.feature_importances_
-feat_df = pd.DataFrame({"feature": FEATURES, "importance": importances})
-feat_df = feat_df.sort_values("importance", ascending=True).tail(20)
-
-fig, ax = plt.subplots(figsize=(7, 8))
-ax.barh(feat_df["feature"], feat_df["importance"], color="#01696f")
-ax.set_xlabel("Importance Score")
-ax.set_title("Top Feature Importances (XGBoost)")
-plt.tight_layout()
-plt.savefig(PLOTS / "feature_importance.png", dpi=150)
-plt.close()
-print("Saved: feature_importance.png")
-
-# 4. SHAP summary plot
-explainer = shap.TreeExplainer(model)
-shap_values = explainer.shap_values(X_test)
-fig, ax = plt.subplots(figsize=(8, 8))
-shap.summary_plot(shap_values, X_test, feature_names=FEATURES, show=False)
-plt.tight_layout()
-plt.savefig(PLOTS / "shap_summary.png", dpi=150, bbox_inches="tight")
-plt.close()
-print("Saved: shap_summary.png")
-
-# ── Save model + metadata ──────────────────────────────────────────
-MODELS = ROOT / "ml" / "models"
-MODELS.mkdir(exist_ok=True)
-
-model.save_model(str(MODELS / "codesense_xgb.json"))
-
-meta = {
-    "features": FEATURES,
-    "num_features": len(FEATURES),
-    "cv_auc_mean": round(float(cv_scores.mean()), 4),
-    "cv_auc_std": round(float(cv_scores.std()), 4),
-    "test_auc": round(auc, 4),
-    "train_size": len(X_train),
-    "test_size": len(X_test),
-}
-(MODELS / "model_meta.json").write_text(json.dumps(meta, indent=2))
-
-print("\n✓ Model saved  → ml/models/codesense_xgb.json")
-print("✓ Meta saved   → ml/models/model_meta.json")
-print("✓ Plots saved  → ml/plots/")
+if __name__ == "__main__":
+    main()
