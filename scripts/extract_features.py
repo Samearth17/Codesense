@@ -1,4 +1,8 @@
+"""Build numeric features with source identities and hashes of the actual code."""
+
+import argparse
 import csv
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -6,54 +10,56 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "ml"))
 
-from feature_extractors.extractor import extract_features
+from feature_extractors.extractor import extract_features  # noqa: E402
 
-HUMAN_DIR = ROOT / "datasets" / "human"
-AI_DIR = ROOT / "datasets" / "ai"
-OUTPUT = ROOT / "datasets" / "features.csv"
 
-human_records = json.loads((HUMAN_DIR / "metadata.json").read_text())
-ai_records = json.loads((AI_DIR / "metadata.json").read_text())
-all_records = human_records + ai_records
+def build_feature_rows(records, human_dir, ai_dir):
+    rows = []
+    errors = 0
+    for record in records:
+        if record["label"] == "human":
+            path = human_dir / record["repo"].replace("/", "__") / record["relative_path"]
+        elif record["label"] == "ai":
+            path = ai_dir / record["relative_path"]
+        else:
+            raise ValueError(f"Unknown label: {record['label']}")
+        try:
+            code = path.read_text(encoding="utf-8")
+            features = extract_features(code)
+        except (OSError, UnicodeError, SyntaxError, ValueError):
+            errors += 1
+            continue
+        rows.append(
+            {
+                **features,
+                "label": record["label"],
+                "source": record["repo"],
+                "sample_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
+            }
+        )
+    return rows, errors
 
-print(
-    f"Human: {len(human_records)} | AI: {len(ai_records)} | Total: {len(all_records)}"
-)
 
-rows = []
-errors = 0
-
-for i, record in enumerate(all_records):
-    if record["label"] == "human":
-        repo_name = record["repo"].replace("/", "__")
-        file_path = HUMAN_DIR / repo_name / record["relative_path"]
-    else:
-        file_path = AI_DIR / record["relative_path"]
-
-    if not file_path.exists():
-        errors += 1
-        continue
-
-    try:
-        code = file_path.read_text(errors="ignore")
-        features = extract_features(code)
-        features["label"] = record["label"]
-        rows.append(features)
-    except Exception:
-        errors += 1
-        continue
-
-    if i % 500 == 0 and i > 0:
-        print(f"  {i}/{len(all_records)} processed...")
-
-if rows:
-    fieldnames = list(rows[0].keys())
-    with open(OUTPUT, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT / "datasets" / "features.csv")
+    args = parser.parse_args()
+    human_dir = ROOT / "datasets" / "human"
+    ai_dir = ROOT / "datasets" / "ai"
+    records = json.loads((human_dir / "metadata.json").read_text())
+    records += json.loads((ai_dir / "metadata.json").read_text())
+    rows, errors = build_feature_rows(records, human_dir, ai_dir)
+    if not rows:
+        raise SystemExit("No features extracted; existing features.csv was not changed.")
+    output = args.output
+    with output.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+    print(
+        f"Wrote {len(rows)} rows; skipped {errors} unreadable samples. Provenance is not a feature."
+    )
 
-print("\n✓ features.csv written")
-print(f"  Rows     : {len(rows)}")
-print(f"  Features : {len(fieldnames) - 1}")
-print(f"  Errors   : {errors}")
+
+if __name__ == "__main__":
+    main()
